@@ -56,7 +56,7 @@
                     <items>
                         <FXCollections fx:factory="observableArrayList">
                             <ExchangeSource fx:constant="NONE" />
-                            <ExchangeSource fx:constant="NEOXA" />
+                            <ExchangeSource fx:constant="NONKYC" />
                         </FXCollections>
                     </items>
                 </ComboBox>
