@@ -1,5 +1,6 @@
 package com.sparrowwallet.sparrow.io;
 
+import com.google.gson.Gson;
 import com.sparrowwallet.sparrow.net.ExchangeSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
@@ -7,9 +8,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 
 /**
- * Neoxa is the only source that quotes this chain's coin, and is opt-in. Every other exchange source quotes the
+ * NonKYC is the only source that quotes this chain's coin, and is opt-in. Every other exchange source quotes the
  * SHA256d chain, which is not what this wallet holds, and using one of them overstated every fiat value by a couple
  * of hundred times. Every display site and the rates service decide which source to use by reading
  * Config.getExchangeSource(), so this pins the one place the decision is made.
@@ -48,10 +50,21 @@ public class ExchangeSourceGateTest {
     }
 
     @Test
-    public void testNeoxaIsUsedWhenChosen() {
-        Config.get().setExchangeSource(ExchangeSource.NEOXA);
+    public void testNonkycIsUsedWhenChosen() {
+        Config.get().setExchangeSource(ExchangeSource.NONKYC);
 
-        Assertions.assertEquals(ExchangeSource.NEOXA, Config.get().getExchangeSource());
+        Assertions.assertEquals(ExchangeSource.NONKYC, Config.get().getExchangeSource());
         Assertions.assertTrue(Config.get().isFetchRates());
+    }
+
+    @Test
+    public void testAConfigNamingARemovedSourceStillLoads() throws ReflectiveOperationException {
+        //Neoxa was the source before it stopped trading. A config that still names it loads with no source chosen
+        Method getGson = Config.class.getDeclaredMethod("getGson");
+        getGson.setAccessible(true);
+        Config config = ((Gson)getGson.invoke(null)).fromJson("{\"exchangeSource\":\"NEOXA\"}", Config.class);
+
+        Assertions.assertEquals(ExchangeSource.NONE, config.getExchangeSource());
+        Assertions.assertFalse(config.isFetchRates());
     }
 }

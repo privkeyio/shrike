@@ -238,11 +238,11 @@ public class Config {
         return getExchangeSource() != ExchangeSource.NONE;
     }
 
-    //Neoxa is the only source that quotes this chain's coin, and is opt-in. Every other source quotes the SHA256d
+    //NonKYC is the only source that quotes this chain's coin, and is opt-in. Every other source quotes the SHA256d
     //chain, which is not what this wallet holds, so a config that names one of them (carried over from before the
     //split, or from Sparrow) shows no fiat value rather than the wrong one.
     public ExchangeSource getExchangeSource() {
-        return exchangeSource == ExchangeSource.NEOXA ? ExchangeSource.NEOXA : ExchangeSource.NONE;
+        return exchangeSource == ExchangeSource.NONKYC ? ExchangeSource.NONKYC : ExchangeSource.NONE;
     }
 
     public void setExchangeSource(ExchangeSource exchangeSource) {

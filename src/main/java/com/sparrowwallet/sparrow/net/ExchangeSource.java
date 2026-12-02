@@ -271,8 +271,8 @@ public enum ExchangeSource {
             return historicalRates;
         }
     },
-    NEOXA("Neoxa", "USD only, historical rates from Sep 2026") {
-        //Neoxa quotes this chain's coin against USDC only, so USD is the one currency offered
+    NONKYC("NonKYC", "USD only, historical rates from Sep 2026") {
+        //NonKYC quotes this chain's coin (as XBT) against USDT and SHA256d BTC only, so USD is the one currency offered
         @Override
         public List<Currency> getSupportedCurrencies() {
             return List.of(USD);
@@ -284,7 +284,8 @@ public enum ExchangeSource {
                 return null;
             }
 
-            String url = NEOXA_URL + "/api/exchange/ticker/" + NEOXA_PAIR;
+            Instant now = Instant.now();
+            String url = getCandlesUrl(now, 1);
 
             if(log.isInfoEnabled()) {
                 log.info("Requesting exchange rates from " + url);
@@ -292,7 +293,7 @@ public enum ExchangeSource {
 
             HttpClientService httpClientService = AppServices.getHttpClientService();
             try {
-                return toValidRate(httpClientService.requestJson(url, NeoxaTicker.class, null).ticker.lastPrice);
+                return toCurrentRate(httpClientService.requestJson(url, NonkycCandles.class, null), now);
             } catch(Exception e) {
                 if(log.isDebugEnabled()) {
                     log.warn("Error retrieving currency rates", e);
@@ -309,7 +310,8 @@ public enum ExchangeSource {
                 return Collections.emptyMap();
             }
 
-            String url = NEOXA_URL + "/api/exchange/candles/" + NEOXA_PAIR + "?interval=1d&limit=" + getCandlesLimit(Instant.now());
+            Instant now = Instant.now();
+            String url = getCandlesUrl(now, getCandlesLimit(now));
 
             if(log.isInfoEnabled()) {
                 log.info("Requesting historical exchange rates from " + url);
@@ -317,7 +319,7 @@ public enum ExchangeSource {
 
             HttpClientService httpClientService = AppServices.getHttpClientService();
             try {
-                return toDailyRates(httpClientService.requestJson(url, NeoxaCandles.class, null), start, end);
+                return toDailyRates(httpClientService.requestJson(url, NonkycCandles.class, null), start, end);
             } catch(Exception e) {
                 if(log.isDebugEnabled()) {
                     log.warn("Error retrieving historical currency rates", e);
@@ -331,9 +333,10 @@ public enum ExchangeSource {
     };
 
     private static final Currency USD = Currency.getInstance("USD");
-    private static final String NEOXA_URL = "https://neoxa.exchange";
-    private static final String NEOXA_PAIR = "BTCB2_USDC";
-    private static final Instant NEOXA_DATA_START = Instant.parse("2026-09-01T00:00:00Z");
+    private static final String NONKYC_URL = "https://api.nonkyc.io/api/v2";
+    private static final String NONKYC_SYMBOL = "XBT%2FUSDT";
+    private static final Instant NONKYC_DATA_START = Instant.parse("2026-09-05T00:00:00Z");
+    private static final int NONKYC_MAX_CANDLE_AGE_DAYS = 3;
 
     private static final Logger log = LoggerFactory.getLogger(ExchangeSource.class);
     private static final Map<String, String> HTTP_HEADERS = Map.of("User-Agent", "Mozilla/4.0 (compatible; MSIE 9.0; Windows NT 6.1)", "Accept", "*/*");
@@ -352,24 +355,48 @@ public enum ExchangeSource {
 
     public abstract Map<Date, Double> getHistoricalExchangeRates(Currency currency, Date start, Date end);
 
-    //The candles endpoint takes a count of the most recent candles rather than a range. A count worked out from the
-    //export's start date would tell Neoxa when the wallet's first transaction was, so every request asks for all of
-    //Neoxa's data, counted from the day it starts: whole days since then, plus today's candle, plus one spare.
+    //The candles endpoint returns a count of the most recent candles up to a time, and ignores any start time. A count
+    //worked out from the export's start date would tell NonKYC when the wallet's first transaction was, so every
+    //request asks for all of NonKYC's data, counted from the day it starts: whole days since then, plus today's candle,
+    //plus one spare.
     static long getCandlesLimit(Instant now) {
-        return ChronoUnit.DAYS.between(NEOXA_DATA_START, now) + 2;
+        return ChronoUnit.DAYS.between(NONKYC_DATA_START, now) + 2;
+    }
+
+    //Daily candles up to the end of today in UTC. There is no start time, and the end is the same for every client all
+    //day, so the request reveals neither the wallet's dates nor the local clock.
+    static String getCandlesUrl(Instant now, long count) {
+        long endOfDay = now.truncatedTo(ChronoUnit.DAYS).plus(1, ChronoUnit.DAYS).getEpochSecond();
+        return NONKYC_URL + "/market/candles?symbol=" + NONKYC_SYMBOL + "&resolution=1440&to=" + endOfDay + "&countBack=" + count;
+    }
+
+    //A market that stops trading keeps reporting its last price, so the current rate is today's close and is refused
+    //once the newest candle is older than a few days. NonKYC adds no candle for a day without trades.
+    static Double toCurrentRate(NonkycCandles nonkycCandles, Instant now) {
+        if(nonkycCandles.bars == null || nonkycCandles.bars.isEmpty()) {
+            return null;
+        }
+
+        NonkycCandle latest = nonkycCandles.bars.getLast();
+        if(Instant.ofEpochMilli(latest.time).isBefore(now.minus(NONKYC_MAX_CANDLE_AGE_DAYS, ChronoUnit.DAYS))) {
+            log.warn("No exchange rate available, as NonKYC has had no trades since " + Instant.ofEpochMilli(latest.time));
+            return null;
+        }
+
+        return toValidRate(latest.close);
     }
 
     //Each candle opens at UTC midnight and covers that UTC day. Its close is keyed by that UTC date, at local midnight
     //so it matches a transaction's date truncated in local time; truncating the candle's own instant would move every
     //close a day earlier west of UTC.
-    static Map<Date, Double> toDailyRates(NeoxaCandles neoxaCandles, Date start, Date end) {
+    static Map<Date, Double> toDailyRates(NonkycCandles nonkycCandles, Date start, Date end) {
         ZoneId zone = ZoneId.systemDefault();
         LocalDate startDate = start.toInstant().atZone(zone).toLocalDate();
         LocalDate endDate = end.toInstant().atZone(zone).toLocalDate();
 
         Map<Date, Double> rates = new TreeMap<>();
-        for(NeoxaCandle candle : neoxaCandles.candles) {
-            LocalDate day = Instant.ofEpochSecond(candle.time).atZone(ZoneOffset.UTC).toLocalDate();
+        for(NonkycCandle candle : nonkycCandles.bars) {
+            LocalDate day = Instant.ofEpochMilli(candle.time).atZone(ZoneOffset.UTC).toLocalDate();
             Double close = toValidRate(candle.close);
             if(close != null && !day.isBefore(startDate) && !day.isAfter(endDate)) {
                 rates.put(Date.from(day.atStartOfDay(zone).toInstant()), close);
@@ -379,9 +406,10 @@ public enum ExchangeSource {
         return rates;
     }
 
-    //An infinite price breaks rendering, and a zero or negative one corrupts exports
+    //An infinite price breaks rendering, a zero or negative one corrupts exports, and one large enough to overflow when
+    //multiplied by an amount breaks the label export
     static Double toValidRate(Double rate) {
-        return rate != null && Double.isFinite(rate) && rate > 0.0 ? rate : null;
+        return rate != null && Double.isFinite(rate) && rate > 0.0 && rate < 1e9 ? rate : null;
     }
 
     private static boolean isValidISO4217Code(String code) {
@@ -504,22 +532,12 @@ public enum ExchangeSource {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
-    static class NeoxaTicker {
-        public NeoxaTickerData ticker = new NeoxaTickerData();
+    static class NonkycCandles {
+        public List<NonkycCandle> bars = new ArrayList<>();
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
-    static class NeoxaTickerData {
-        public Double lastPrice;
-    }
-
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    static class NeoxaCandles {
-        public List<NeoxaCandle> candles = new ArrayList<>();
-    }
-
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    static class NeoxaCandle {
+    static class NonkycCandle {
         public long time;
         public Double close;
     }
