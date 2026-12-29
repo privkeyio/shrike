@@ -5,6 +5,7 @@ import com.google.gson.Gson;
 import com.google.gson.JsonSyntaxException;
 import com.sparrowwallet.drongo.protocol.Script;
 import com.sparrowwallet.drongo.protocol.ScriptType;
+import com.sparrowwallet.drongo.protocol.SigHash;
 import com.sparrowwallet.drongo.protocol.Transaction;
 import com.sparrowwallet.drongo.protocol.TransactionInput;
 import com.sparrowwallet.drongo.protocol.TransactionOutput;
@@ -196,7 +197,9 @@ public class Payjoin {
                 proposedPSBTInput.getProprietary().putAll(originalPSBTInput.getProprietary());
                 proposedPSBTInput.setRedeemScript(originalPSBTInput.getFinalScriptSig() == null ? null : originalPSBTInput.getFinalScriptSig().getFirstNestedScript());
                 proposedPSBTInput.setWitnessScript(originalPSBTInput.getFinalScriptWitness() == null ? null : originalPSBTInput.getFinalScriptWitness().getWitnessScript());
-                proposedPSBTInput.setSigHash(originalPSBTInput.getSigHash());
+                // Finalizing the original cleared its sighash, so whether it opted in is read from the signatures it carries
+                boolean optedIn = originalPSBTInput.getSignatures().stream().anyMatch(signature -> (signature.sighashFlags & SigHash.UNIFIED_FLAG) != 0);
+                proposedPSBTInput.setSigHash(optedIn ? SigHash.UNIFIED_ALL : originalPSBTInput.getSigHash());
             } else {
                 // Verify the PSBT input is finalized
                 if(!proposedPSBTInput.isFinalized()) {
@@ -215,6 +218,8 @@ public class Payjoin {
                 if(Arrays.asList(ScriptType.NON_WITNESS_TYPES).contains(proposedPSBTInput.getScriptType()) && proposedPSBTInput.getNonWitnessUtxo() == null) {
                     throw new PayjoinReceiverException("The receiver did not specify non_witness_utxo for one of their non segwit inputs");
                 }
+                // A finalized input has no use for a declared sighash, and the transaction view would show it as if it were ours
+                proposedPSBTInput.setSigHash(null);
                 receiverInputs.add(proposedPSBTInput);
             }
         }

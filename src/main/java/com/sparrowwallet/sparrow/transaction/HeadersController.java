@@ -565,20 +565,18 @@ public class HeadersController extends TransactionFormController implements Init
 
             boolean taprootInput = psbt.getPsbtInputs().stream().anyMatch(PSBTInput::isTaproot);
             SigHash requiredSigHash = taprootInput ? SigHash.DEFAULT : SigHash.ALL;
-            SigHash psbtSigHash = silentPaymentOutput ? requiredSigHash : psbt.getPsbtInputs().stream().map(PSBTInput::getSigHash).filter(Objects::nonNull).findFirst().orElse(requiredSigHash);
+            SigHash declaredSigHash = psbt.getPsbtInputs().stream().map(PSBTInput::getSigHash).filter(Objects::nonNull).findFirst().orElse(requiredSigHash);
+            SigHash psbtSigHash = silentPaymentOutput ? recommendedSigHashFor(requiredSigHash, declaredSigHash) : declaredSigHash;
             List<SigHash> signingTypes = unifiedItemsFor(taprootInput ? SigHash.TAPROOT_SIGNING_TYPES : SigHash.LEGACY_SIGNING_TYPES, psbtSigHash);
             SigHash recommendedSigHash = recommendedSigHashFor(requiredSigHash, psbtSigHash);
-            sigHash.setItems(FXCollections.observableList(silentPaymentOutput ? List.of(requiredSigHash) : signingTypes));
+            sigHash.setItems(FXCollections.observableList(silentPaymentOutput ? List.of(psbtSigHash) : signingTypes));
             //Set before the listener below is attached, so a PSBT that already asks for NONE does not
             //raise the confirmation dialog while the view is still initialising. Keep that order.
             sigHash.setValue(psbtSigHash);
-            //Silent payments require every input to sign with SIGHASH_ALL, so the only value offered replaces any other the PSBT requests
+            //Silent payments require every input to sign with SIGHASH_ALL, so the only value offered replaces any other the PSBT requests.
+            //An input that opted in stays opted in, since UNIFIED_ALL commits to every input and output as well
             if(silentPaymentOutput && headersForm.isEditable()) {
-                for(PSBTInput psbtInput : psbt.getPsbtInputs()) {
-                    if(psbtInput.getSigHash() != null && psbtInput.getSigHash() != SigHash.ALL && psbtInput.getSigHash() != SigHash.DEFAULT) {
-                        psbtInput.setSigHash(requiredSigHash == SigHash.DEFAULT && !psbtInput.isTaproot() ? SigHash.ALL : requiredSigHash);
-                    }
-                }
+                requireSilentPaymentSigHashes(psbt);
             }
             sigHash.setConverter(new StringConverter<>() {
                 @Override
@@ -1124,6 +1122,23 @@ public class HeadersController extends TransactionFormController implements Init
      */
     static SigHash recommendedSigHashFor(SigHash requiredSigHash, SigHash psbtSigHash) {
         return psbtSigHash.isUnified() ? requiredSigHash.withUnified() : requiredSigHash;
+    }
+
+    static void requireSilentPaymentSigHashes(PSBT psbt) {
+        for(PSBTInput psbtInput : psbt.getPsbtInputs()) {
+            if(psbtInput.getSigHash() != null) {
+                psbtInput.setSigHash(silentPaymentSigHashFor(psbtInput.getSigHash(), psbtInput.isTaproot()));
+            }
+        }
+    }
+
+    static SigHash silentPaymentSigHashFor(SigHash inputSigHash, boolean taproot) {
+        SigHash base = inputSigHash.withoutUnified();
+        if(base == SigHash.ALL || base == SigHash.DEFAULT) {
+            return inputSigHash;
+        }
+
+        return recommendedSigHashFor(taproot ? SigHash.DEFAULT : SigHash.ALL, inputSigHash);
     }
 
     /**
