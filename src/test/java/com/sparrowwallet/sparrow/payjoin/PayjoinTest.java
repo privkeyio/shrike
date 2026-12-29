@@ -6,6 +6,7 @@ import com.sparrowwallet.drongo.policy.PolicyType;
 import com.sparrowwallet.drongo.protocol.Script;
 import com.sparrowwallet.drongo.protocol.ScriptType;
 import com.sparrowwallet.drongo.protocol.Sha256Hash;
+import com.sparrowwallet.drongo.protocol.SigHash;
 import com.sparrowwallet.drongo.protocol.Transaction;
 import com.sparrowwallet.drongo.protocol.TransactionOutput;
 import com.sparrowwallet.drongo.protocol.TransactionSignature;
@@ -247,7 +248,45 @@ public class PayjoinTest {
         return getOriginalPSBT(ScriptType.P2WPKH);
     }
 
+    @Test
+    public void proposalKeepsTheOptInOfTheOriginalSignatures() throws Exception {
+        for(ScriptType scriptType : List.of(ScriptType.P2WPKH, ScriptType.P2TR)) {
+            for(SigHash sigHash : new SigHash[] {SigHash.UNIFIED_ALL, null}) {
+                PSBT original = getOriginalPSBT(scriptType, sigHash);
+                Payjoin payjoin = getPayjoin(original, scriptType);
+
+                Transaction transaction = new Transaction();
+                transaction.setVersion(2);
+                transaction.addInput(SENDER_UTXO_HASH, 0, new Script(new byte[0]));
+                transaction.addInput(RECEIVER_UTXO_HASH, 0, new Script(new byte[0]));
+                transaction.addOutput(PAYMENT_VALUE + RECEIVER_UTXO_VALUE, getPaymentScript());
+                transaction.addOutput(CHANGE_VALUE, getChangeScript());
+
+                PSBT proposal = new PSBT(transaction);
+                proposal.convertVersion(0);
+                PSBTInput senderInput = proposal.getPsbtInputs().get(0);
+                senderInput.setWitnessUtxo(original.getPsbtInputs().get(0).getWitnessUtxo());
+                finalise(proposal.getPsbtInputs().get(1), proposal.getTransaction(), scriptType, RECEIVER_KEY, RECEIVER_UTXO_VALUE, RECEIVER_UTXO_VALUE, 0);
+                senderInput.setWitnessUtxo(null);
+                senderInput.setSigHash(SigHash.NONE);
+                proposal.getPsbtInputs().get(1).setSigHash(SigHash.UNIFIED_ALL);
+
+                payjoin.checkProposal(original, proposal, CHANGE_OUTPUT_INDEX, MAX_ADDITIONAL_FEE_CONTRIBUTION, MIN_FEE_RATE, true);
+                Assertions.assertEquals(sigHash, senderInput.getSigHash(), scriptType.getName());
+                Assertions.assertNull(proposal.getPsbtInputs().get(1).getSigHash(), scriptType.getName());
+
+                senderInput.sign(scriptType == ScriptType.P2TR ? SENDER_KEY.getTweakedOutputKey() : SENDER_KEY);
+                SigHash defaultSigHash = scriptType == ScriptType.P2TR ? SigHash.DEFAULT : SigHash.ALL;
+                Assertions.assertEquals(sigHash == null ? defaultSigHash.value : sigHash.value, senderInput.getSignatures().iterator().next().sighashFlags, scriptType.getName());
+            }
+        }
+    }
+
     private PSBT getOriginalPSBT(ScriptType scriptType) {
+        return getOriginalPSBT(scriptType, null);
+    }
+
+    private PSBT getOriginalPSBT(ScriptType scriptType, SigHash sigHash) {
         Transaction transaction = new Transaction();
         transaction.setVersion(2);
         transaction.addInput(SENDER_UTXO_HASH, 0, new Script(new byte[0]));
@@ -256,7 +295,9 @@ public class PayjoinTest {
 
         PSBT psbt = new PSBT(transaction);
         psbt.convertVersion(0);
+        psbt.getPsbtInputs().get(0).setSigHash(sigHash);
         finalise(psbt.getPsbtInputs().get(0), psbt.getTransaction(), scriptType, SENDER_KEY, SENDER_UTXO_VALUE, SENDER_UTXO_VALUE, 0);
+        psbt.getPsbtInputs().get(0).setSigHash(null);
 
         return psbt;
     }

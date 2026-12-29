@@ -1,9 +1,15 @@
 package com.sparrowwallet.sparrow.transaction;
 
+import com.sparrowwallet.drongo.protocol.Script;
+import com.sparrowwallet.drongo.protocol.Sha256Hash;
 import com.sparrowwallet.drongo.protocol.SigHash;
+import com.sparrowwallet.drongo.protocol.Transaction;
+import com.sparrowwallet.drongo.psbt.PSBT;
+import com.sparrowwallet.drongo.psbt.PSBTInput;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -141,5 +147,37 @@ public class UnifiedSigHashItemsTest {
                         "recommended " + recommended + " where the PSBT declared " + declared);
             }
         }
+    }
+
+    @Test
+    public void testSilentPaymentsKeepTheOptIn() {
+        for(boolean taproot : new boolean[] {true, false}) {
+            Assertions.assertEquals(SigHash.UNIFIED_ALL, HeadersController.silentPaymentSigHashFor(SigHash.UNIFIED_ALL, taproot));
+            Assertions.assertEquals(SigHash.UNIFIED_ALL, HeadersController.silentPaymentSigHashFor(SigHash.NONE.withUnified(), taproot));
+            Assertions.assertEquals(SigHash.ALL, HeadersController.silentPaymentSigHashFor(SigHash.ALL, taproot));
+        }
+
+        Assertions.assertEquals(SigHash.DEFAULT, HeadersController.silentPaymentSigHashFor(SigHash.NONE, true));
+        Assertions.assertEquals(SigHash.ALL, HeadersController.silentPaymentSigHashFor(SigHash.NONE, false));
+    }
+
+    @Test
+    public void testSilentPaymentInputsAreEachDecidedOnTheirOwn() {
+        List<SigHash> declared = Arrays.asList(SigHash.ALL, SigHash.UNIFIED_ALL, null, SigHash.SINGLE, SigHash.ANYONECANPAY_ALL.withUnified());
+        Transaction transaction = new Transaction();
+        transaction.setVersion(2);
+        for(int i = 0; i < declared.size(); i++) {
+            transaction.addInput(Sha256Hash.ZERO_HASH, i, new Script(new byte[0]));
+        }
+        transaction.addOutput(1000L, new Script(new byte[0]));
+
+        PSBT psbt = new PSBT(transaction);
+        for(int i = 0; i < declared.size(); i++) {
+            psbt.getPsbtInputs().get(i).setSigHash(declared.get(i));
+        }
+
+        HeadersController.requireSilentPaymentSigHashes(psbt);
+        Assertions.assertEquals(Arrays.asList(SigHash.ALL, SigHash.UNIFIED_ALL, null, SigHash.ALL, SigHash.UNIFIED_ALL),
+                psbt.getPsbtInputs().stream().map(PSBTInput::getSigHash).toList());
     }
 }
